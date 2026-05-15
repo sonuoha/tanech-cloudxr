@@ -14,7 +14,7 @@
     "clean": "rimraf build"
   },
   "dependencies": {
-    "@nvidia/cloudxr": "dev"
+    "@nvidia/cloudxr": "file:../../nvidia-cloudxr-6.1.0.tgz"
   },
   "devDependencies": {
     "@types/node": "^22.13.14",
@@ -26,7 +26,7 @@
     "rimraf": "^5.0.5",
     "ts-loader": "^9.5.1",
     "typescript": "^5.8.2",
-    "webpack-dev-server": "^5.2.1",
-    "webpack-cli": "^6.0.1"
+    "webpack-cli": "^6.0.1",
+    "webpack-dev-server": "^5.2.1"
   }
 }

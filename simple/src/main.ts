@@ -113,6 +113,7 @@ class CloudXRClient {
   private mediaAddressInput: HTMLInputElement;
   private mediaPortInput: HTMLInputElement;
   private codecSelect: HTMLSelectElement;
+  private navButtons: HTMLButtonElement[] = [];
 
   private deviceProfileId: DeviceProfileId = 'custom';
   private deviceProfile: DeviceProfile = getDeviceProfile('custom');
@@ -124,6 +125,11 @@ class CloudXRClient {
   private baseLayer: XRWebGLLayer | null = null; // Bridge between WebXR and WebGL
   private deviceFrameRate: number = 0; // Target frame rate for XR session
   private hasSetTargetFrameRate: boolean = false; // Track if we've set target frame rate
+  private lastControllerNavSentAt: DOMHighResTimeStamp = 0;
+  private referenceSpace: XRReferenceSpace | null = null;
+  private lastControllerButtonStates: Map<string, boolean[]> = new Map();
+  private lastControllerDebugAt: DOMHighResTimeStamp = 0;
+  private hasShownControllerInputStatus: boolean = false;
 
   private onWebGLInitializedCallback?: (
     gl: WebGL2RenderingContext,
@@ -227,6 +233,7 @@ class CloudXRClient {
     this.mediaAddressInput = document.getElementById('mediaAddress') as HTMLInputElement;
     this.mediaPortInput = document.getElementById('mediaPort') as HTMLInputElement;
     this.codecSelect = document.getElementById('codec') as HTMLSelectElement;
+    this.navButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-tanech-nav]'));
 
     // Enable localStorage to persist user settings
     enableLocalStorage(this.serverIpInput, 'serverIp');
@@ -319,6 +326,11 @@ class CloudXRClient {
 
     this.startButton.addEventListener('click', () => this.connectToCloudXR());
     this.exitButton.addEventListener('click', () => this.xrSession?.end());
+    this.navButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        this.sendNavigationCommand(button.dataset.tanechNav ?? '', 1.0, 'button');
+      });
+    });
 
     // Set up certificate acceptance link
     setupCertificateAcceptanceLink(
@@ -531,6 +543,7 @@ class CloudXRClient {
         );
         referenceSpace = referenceSpace.getOffsetReferenceSpace(offsetTransform);
       }
+      this.referenceSpace = referenceSpace;
 
       // Create CloudXR session and connect to server
       await this.createCloudXRSession(
@@ -660,6 +673,21 @@ class CloudXRClient {
 
     this.xrSession.updateRenderState({ baseLayer: this.baseLayer });
     this.xrSession.addEventListener('end', () => this.handleXRSessionEnd());
+    this.xrSession.addEventListener('inputsourceschange', (event) => {
+      console.info('WebXR input sources changed:', {
+        added: Array.from(event.added).map((source) => ({
+          handedness: source.handedness,
+          targetRayMode: source.targetRayMode,
+          profiles: source.profiles,
+          hasGamepad: !!(source as XRInputSource & { gamepad?: Gamepad }).gamepad,
+        })),
+        removed: Array.from(event.removed).map((source) => ({
+          handedness: source.handedness,
+          targetRayMode: source.targetRayMode,
+          profiles: source.profiles,
+        })),
+      });
+    });
     this.xrSession.requestAnimationFrame(this.onXRFrame.bind(this));
   }
 
@@ -742,6 +770,8 @@ class CloudXRClient {
         this.showStatus('Streaming started!', 'success');
       },
       onStreamStopped: (error?: StreamingError) => {
+        this.cloudxrSession = null;
+
         if (error) {
           // Display user-friendly error message with error code if available
           const errorMsg = error.code
@@ -777,6 +807,20 @@ class CloudXRClient {
       onServerMessageReceived: (messageData: Uint8Array) => {
         const messageString = new TextDecoder().decode(messageData);
         console.debug('Server message:', messageString);
+        try {
+          const message = JSON.parse(messageString);
+          const messageType = message.event_type ?? message.type ?? message.event ?? '';
+          const payload = message.payload ?? message;
+          if (messageType === 'navigationResponse' || payload.action) {
+            if (payload.ok === false) {
+              this.showStatus(`Scene control failed: ${payload.error || 'unknown error'}`, 'error');
+            } else if (payload.action) {
+              console.debug('Scene navigation response:', payload);
+            }
+          }
+        } catch {
+          // Server messages are not guaranteed to be JSON.
+        }
       },
     };
 
@@ -785,6 +829,172 @@ class CloudXRClient {
     } catch (error) {
       console.error('Failed to create CloudXR session:', error);
       throw error;
+    }
+  }
+
+  private sendNavigationCommand(
+    action: string,
+    amount: number = 1.0,
+    source: 'button' | 'controller' = 'button',
+    extraPayload: Record<string, unknown> = {}
+  ): boolean {
+    if (!action) return false;
+
+    if (!this.cloudxrSession || this.cloudxrSession.state !== SessionState.Connected) {
+      if (source === 'button') {
+        this.showStatus('Scene controls are available after streaming starts.', 'info');
+      }
+      return false;
+    }
+
+    const message = {
+      type: 'navigationRequest',
+      event_type: 'navigationRequest',
+      payload: {
+        action,
+        amount,
+        source: `cloudxr-js-${source}`,
+        timestamp: Date.now(),
+        ...extraPayload,
+      },
+    };
+
+    try {
+      const channels =
+        (this.cloudxrSession as Session & {
+          availableMessageChannels?: Array<{ sendServerMessage(data: Uint8Array): boolean }>;
+        }).availableMessageChannels ?? [];
+
+      if (channels.length > 0) {
+        const data = new TextEncoder().encode(JSON.stringify(message));
+        const sent = channels[0].sendServerMessage(data);
+        if (!sent) {
+          throw new Error('CloudXR message channel send returned false');
+        }
+        console.debug('Scene navigation command sent over message channel:', message);
+      } else {
+        this.cloudxrSession.sendServerMessage(message);
+        console.debug('Scene navigation command sent over legacy channel:', message);
+      }
+
+      if (source === 'button') {
+        this.showStatus(`Scene command sent: ${action}`, 'info');
+      }
+      return true;
+    } catch (error) {
+      console.error('Failed to send scene navigation command:', error);
+      if (source === 'button') {
+        this.showStatus(`Scene control failed: ${error}`, 'error');
+      }
+      return false;
+    }
+  }
+
+  private getViewerHeadingDegrees(frame: XRFrame): number | undefined {
+    if (!this.referenceSpace) return undefined;
+
+    const pose = frame.getViewerPose(this.referenceSpace);
+    if (!pose) return undefined;
+
+    const matrix = pose.transform.matrix;
+    const forwardX = -matrix[8];
+    const forwardZ = -matrix[10];
+    return (Math.atan2(forwardX, -forwardZ) * 180) / Math.PI;
+  }
+
+  private getStickAxes(gamepad: Gamepad): { x: number; y: number } {
+    const axes = Array.from(gamepad.axes ?? []);
+    if (axes.length >= 4 && (Math.abs(axes[2]) > 0.01 || Math.abs(axes[3]) > 0.01)) {
+      return { x: axes[2], y: axes[3] };
+    }
+    return { x: axes[0] ?? 0, y: axes[1] ?? 0 };
+  }
+
+  private wasAnyButtonPressed(buttons: boolean[], previousButtons: boolean[], candidates: number[]): boolean {
+    return candidates.some((index) => !!buttons[index] && !previousButtons[index]);
+  }
+
+  private logControllerInput(
+    timestamp: DOMHighResTimeStamp,
+    inputSource: XRInputSource,
+    gamepad: Gamepad,
+    stick: { x: number; y: number },
+    buttons: boolean[]
+  ): void {
+    if (timestamp - this.lastControllerDebugAt < 1000) return;
+    this.lastControllerDebugAt = timestamp;
+
+    const pressedButtons = buttons
+      .map((pressed, index) => (pressed ? index : -1))
+      .filter((index) => index >= 0);
+
+    console.debug('Quest controller input:', {
+      handedness: inputSource.handedness,
+      profiles: inputSource.profiles,
+      mapping: gamepad.mapping,
+      axes: Array.from(gamepad.axes ?? []).map((axis) => Number(axis.toFixed(3))),
+      stick: { x: Number(stick.x.toFixed(3)), y: Number(stick.y.toFixed(3)) },
+      pressedButtons,
+    });
+
+    if (!this.hasShownControllerInputStatus && (Math.abs(stick.x) > 0.2 || Math.abs(stick.y) > 0.2 || pressedButtons.length > 0)) {
+      this.hasShownControllerInputStatus = true;
+      this.showStatus('Quest controller input detected.', 'info');
+    }
+  }
+
+  private sendControllerNavigation(timestamp: DOMHighResTimeStamp, frame: XRFrame): void {
+    const headingDegrees = this.getViewerHeadingDegrees(frame);
+    const navPayload = headingDegrees === undefined ? {} : { headingDegrees };
+
+    for (const inputSource of frame.session.inputSources) {
+      const gamepad = (inputSource as XRInputSource & { gamepad?: Gamepad }).gamepad;
+      if (!gamepad) continue;
+
+      const handedness = inputSource.handedness || 'unknown';
+      const buttons = Array.from(gamepad.buttons ?? []).map((button) => button.pressed);
+      const previousButtons = this.lastControllerButtonStates.get(handedness) ?? [];
+      const stick = this.getStickAxes(gamepad);
+      const teleportPressed =
+        handedness === 'right' &&
+        this.wasAnyButtonPressed(buttons, previousButtons, [2, 3, 4, 5]);
+
+      this.lastControllerButtonStates.set(handedness, buttons);
+      this.logControllerInput(timestamp, inputSource, gamepad, stick, buttons);
+      if (teleportPressed && this.sendNavigationCommand('teleportForward', 1.0, 'controller', navPayload)) {
+        this.lastControllerNavSentAt = timestamp;
+        return;
+      }
+
+      const repeatDelayMs = 100;
+      if (timestamp - this.lastControllerNavSentAt < repeatDelayMs) continue;
+
+      const axisX = stick.x;
+      const axisY = stick.y;
+      const deadZone = 0.6;
+      let action = '';
+      let amount = 1.0;
+
+      if (Math.abs(axisY) > deadZone) {
+        amount = Math.min(2.0, Math.max(0.5, Math.abs(axisY)));
+        if (handedness === 'right') {
+          action = axisY < 0 ? 'moveUp' : 'moveDown';
+        } else {
+          action = axisY < 0 ? 'moveForward' : 'moveBackward';
+        }
+      } else if (Math.abs(axisX) > deadZone) {
+        amount = Math.min(2.0, Math.max(0.5, Math.abs(axisX)));
+        if (handedness === 'right') {
+          action = axisX < 0 ? 'turnLeft' : 'turnRight';
+        } else {
+          action = axisX < 0 ? 'moveLeft' : 'moveRight';
+        }
+      }
+
+      if (action && this.sendNavigationCommand(action, amount, 'controller', navPayload)) {
+        this.lastControllerNavSentAt = timestamp;
+        return;
+      }
     }
   }
 
@@ -820,6 +1030,7 @@ class CloudXRClient {
 
     try {
       // Send tracking (head/hand positions) → Receive video → Render
+      this.sendControllerNavigation(timestamp, frame);
       this.cloudxrSession.sendTrackingStateToServer(timestamp, frame);
       this.gl!.bindFramebuffer(this.gl!.FRAMEBUFFER, this.baseLayer!.framebuffer);
       this.cloudxrSession.render(timestamp, frame, this.baseLayer!);
@@ -839,8 +1050,13 @@ class CloudXRClient {
   private handleXRSessionEnd(): void {
     try {
       if (this.cloudxrSession) {
-        this.cloudxrSession.disconnect();
+        const session = this.cloudxrSession;
         this.cloudxrSession = null;
+        try {
+          session.disconnect();
+        } catch (error) {
+          console.warn('Ignoring CloudXR disconnect error after session ended:', error);
+        }
       }
 
       this.clearSessionReferences();
@@ -863,6 +1079,11 @@ class CloudXRClient {
     this.xrSession = null;
     this.gl = null;
     this.hasSetTargetFrameRate = false;
+    this.referenceSpace = null;
+    this.lastControllerButtonStates.clear();
+    this.lastControllerNavSentAt = 0;
+    this.lastControllerDebugAt = 0;
+    this.hasShownControllerInputStatus = false;
   }
 
   private getWebglAntialias(): boolean {

@@ -473,6 +473,77 @@ limitations under the License.
             color: #0d47a1;
             border-bottom-color: #0d47a1;
         }
+
+        .tanech-nav-panel {
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            width: min(320px, calc(100vw - 40px));
+            padding: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 6px;
+            background: rgba(18, 20, 18, 0.82);
+            color: #fff;
+            z-index: 9999;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+            backdrop-filter: blur(8px);
+        }
+
+        .tanech-nav-title {
+            margin-bottom: 8px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #d8f7b2;
+        }
+
+        .tanech-nav-grid,
+        .tanech-nav-row {
+            display: grid;
+            gap: 8px;
+        }
+
+        .tanech-nav-grid {
+            grid-template-columns: repeat(3, 1fr);
+            margin-bottom: 8px;
+        }
+
+        .tanech-nav-row {
+            grid-template-columns: repeat(2, 1fr);
+            margin-bottom: 8px;
+        }
+
+        .tanech-nav-panel button {
+            min-height: 40px;
+            padding: 8px 10px;
+            border-radius: 4px;
+            background: rgba(118, 185, 0, 0.95);
+            color: #081100;
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0;
+            text-transform: none;
+        }
+
+        .tanech-nav-panel button:hover {
+            background: #9ee53d;
+        }
+
+        .tanech-nav-panel .tanech-nav-reset {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.92);
+            color: #111;
+        }
+
+        @media (max-width: 768px) {
+            .tanech-nav-panel {
+                left: 16px;
+                right: 16px;
+                bottom: 16px;
+                width: auto;
+            }
+        }
     </style>
 </head>
 
@@ -523,8 +594,8 @@ limitations under the License.
                 </select>
                 <label for="immersive" class="input-label">Immersive Mode</label>
                 <select id="immersive" name="immersive" class="ui-input" aria-label="Select immersive mode">
-                    <option value="ar" selected>AR Immersive</option>
-                    <option value="vr">VR Immersive</option>
+                    <option value="ar">AR Immersive</option>
+                    <option value="vr" selected>VR Immersive</option>
                 </select>
             </form>
         </aside>
@@ -536,8 +607,8 @@ limitations under the License.
                 <label class="input-label">Device Profile</label>
                 <label for="deviceProfile" class="input-label">Load defaults</label>
                 <select id="deviceProfile" class="ui-input config-input">
-                    <option value="custom" selected>Custom</option>
-                    <option value="quest3">Quest 3</option>
+                    <option value="custom">Custom</option>
+                    <option value="quest3" selected>Quest 3</option>
                     <option value="quest3s">Quest 3S</option>
                     <option value="quest2">Quest 2</option>
                     <option value="pico4ultra">Pico 4 Ultra</option>
@@ -727,6 +798,27 @@ limitations under the License.
 
     <!-- WebGL Canvas for CloudXR rendering -->
     <canvas id="webglCanvas"></canvas>
+
+    <div class="tanech-nav-panel" aria-label="Tanech scene controls">
+        <div class="tanech-nav-title">Scene Controls</div>
+        <div class="tanech-nav-grid">
+            <button type="button" data-tanech-nav="moveLeft">Left</button>
+            <button type="button" data-tanech-nav="moveForward">Forward</button>
+            <button type="button" data-tanech-nav="moveRight">Right</button>
+            <button type="button" data-tanech-nav="turnLeft">Turn L</button>
+            <button type="button" data-tanech-nav="moveBackward">Back</button>
+            <button type="button" data-tanech-nav="turnRight">Turn R</button>
+        </div>
+        <div class="tanech-nav-row">
+            <button type="button" data-tanech-nav="moveUp">Up</button>
+            <button type="button" data-tanech-nav="moveDown">Down</button>
+        </div>
+        <div class="tanech-nav-row">
+            <button type="button" data-tanech-nav="scaleUp">Scale Up</button>
+            <button type="button" data-tanech-nav="scaleDown">Scale Down</button>
+        </div>
+        <button class="tanech-nav-reset" type="button" data-tanech-nav="reset">Reset Scene</button>
+    </div>
 
     <!-- Floating Exit Button. This is a fallback option when immersive mode has no way to exit. -->
     <button id="exitButton" class="exit-button" type="button" aria-label="Exit">Exit</button>
